@@ -27,43 +27,82 @@ jobs:
         with:
           fetch-depth: 0
 
-      # ===== 1. PATCH DULU (urutan benar; best-effort, tidak membatalkan build) =====
-      - name: Apply semua *.patch di root (muiz.patch ikut ter-apply)
+      # ===== 1. PATCH DULU — semua *.patch di root, termasuk muiz.patch =====
+      - name: Apply semua *.patch di root repo
         run: |
           set -x
           shopt -s nullglob
           patches=(*.patch)
           if [ ${#patches[@]} -eq 0 ]; then
-            echo "Tidak ada file .patch di root repo — lanjut langsung ke rebrand"
+            echo "Tidak ada file .patch di root — lanjut ke rebrand"
+          else
+            echo "Patch yang ditemukan: ${patches[*]}"
           fi
           for p in "${patches[@]}"; do
             echo "=== Mencoba apply: $p ==="
-            if git apply --check -v "$p"; then git apply --verbose "$p" && continue; fi
-            if git apply --3way --ignore-whitespace "$p"; then continue; fi
-            if git apply --ignore-whitespace --whitespace=fix "$p"; then continue; fi
-            if patch -p1 --fuzz=3 --forward < "$p"; then continue; fi
-            echo "::warning ::${p} tidak bisa di-apply penuh pada commit ini — rebrand script di step berikutnya tetap menjamin semua label jadi Muiz Music"
+            echo "--- file yang disentuh $p ---"
+            grep -a "^diff --git" "$p" || true
+            if git apply --check -v "$p" 2>&1; then
+              git apply --verbose "$p" && { echo "OK (bersih): $p"; continue; }
+            fi
+            if git apply --3way --ignore-whitespace "$p"; then
+              echo "OK (3way): $p"; continue
+            fi
+            if git apply --ignore-whitespace --whitespace=fix "$p"; then
+              echo "OK (whitespace=fix): $p"; continue
+            fi
+            if patch -p1 --fuzz=3 --forward < "$p"; then
+              echo "OK (patch -p1): $p"; continue
+            fi
+            echo "::warning ::${p} tidak bisa di-apply penuh — rebrand di step berikut tetap menjamin semua label jadi 'Muiz Music'"
           done
+          echo "--- perubahan setelah apply patch ---"
           git diff --stat || true
 
-      # ===== 2. REBRAND SETELAH patch (semua locale, dijamin) =====
-      - name: Rebrand semua label ke Muiz Music
-        run: bash scripts/rebrand-muiz.sh
+      # ===== 2. REBRAND — script dibuat DI SINI, tidak perlu file di repo =====
+      - name: Rebrand semua label ke Muiz Music (semua locale)
+        run: |
+          set -euo pipefail
+          cat > /tmp/rebrand-muiz.sh <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          APP_LABEL="Muiz Music"
+          echo "== 1. app_name + brand di SEMUA strings*.xml, SEMUA values* (semua locale) =="
+          find app/src -type f -path "*res/values*" -name "strings*.xml" | while read -r f; do
+            sed -i -E "s#<string name=\"app_name\"[^>]*>[^<]*</string>#<string name=\"app_name\" translatable=\"false\">${APP_LABEL}</string>#g" "$f"
+            sed -i -E 's/PixelPlayerOSS/Muiz Music/g; s/PixelPlayer/Muiz Music/g; s/Pixel Play/Muiz Music/g' "$f"
+          done
+          echo "== 2. AndroidManifest.xml =="
+          find app/src -name AndroidManifest.xml -exec \
+            sed -i -E 's/PixelPlayerOSS/Muiz Music/g; s/PixelPlayer/Muiz Music/g' {} +
+          echo "== 3. String literal brand di kode Kotlin =="
+          grep -rl --include="*.kt" -E '"PixelPlayer' app/src/main/java 2>/dev/null | while read -r f; do
+            sed -i -E 's/"PixelPlayerOSS"/"Muiz Music"/g; s/"PixelPlayer"/"Muiz Music"/g' "$f"
+          done || true
+          echo "== 4. settings.gradle.kts + README =="
+          [ -f settings.gradle.kts ] && sed -i -E 's/rootProject\.name[[:space:]]*=[[:space:]]*"[^"]*"/rootProject.name = "Muiz-Music"/' settings.gradle.kts || true
+          [ -f README.md ] && sed -i -E 's/PixelPlayerOSS/Muiz Music/g; s/PixelPlayer/Muiz Music/g' README.md || true
+          echo "== 5. app_name unik setelah rebrand =="
+          grep -rh 'name="app_name"' app/src/main/res/values*/strings.xml | sort -u
+          echo "== Rebrand selesai =="
+          EOF
+          bash /tmp/rebrand-muiz.sh
 
       # ===== 3. VERIFIKASI — laporan saja, tidak pernah bikin step merah =====
-      # (grep exit code 1 kalau tidak ketemu; di sini sengaja tidak fail)
-      - name: Verifikasi branding (laporan)
+      - name: Verifikasi branding (laporan, tidak fail)
         continue-on-error: true
         run: |
           echo "--- Sisa nama lama di res (kalau ada) ---"
-          grep -rniE "pixelplayer|pixel play" app/src/main/res || echo "BERSIH"
+          grep -rniE "pixelplayer|pixel play" app/src/main/res || echo "BERSIH: tidak ada nama lama di res"
           echo "--- app_name unik setelah rebrand ---"
           grep -rh 'name="app_name"' app/src/main/res/values*/strings.xml | sort -u || true
-          echo "--- Patch apa saja yang tadi di-apply ---"
+          echo "--- File ikon/logo yang ikut terganti (dari patch) ---"
+          git diff --name-only | grep -iE "mipmap|drawable|ic_launcher" || echo "Tidak ada file ikon di diff — cek apakah muiz.patch memuat blok 'GIT binary patch'"
+          echo "--- Total perubahan ---"
           git diff --stat || true
 
       # ===== 4. Environment =====
-      - name: Set up JDK 21 (wajib untuk PixelPlayerOSS)
+      - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -74,11 +113,9 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Terima license Android SDK
-        run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
 
-      # ===== 5. BUILD (flag sama dengan upstream/F-Droid) =====
+      # ===== 5. BUILD =====
       - name: Build debug APK universal
         run: |
           chmod +x gradlew
