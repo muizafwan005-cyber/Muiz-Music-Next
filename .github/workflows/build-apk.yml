@@ -1,62 +1,93 @@
-name: Build APK
+name: Build Muiz Music APK
+
 on:
-  workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: muiz-music-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: "21"
+
 jobs:
   build:
+    name: Muiz Music — patch → rebrand → build APK
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
-      - name: Pasang video (patch DULU)
+      # ===== 1. PATCH DULU (urutan benar; best-effort, tidak membatalkan build) =====
+      - name: Apply semua *.patch di root (muiz.patch ikut ter-apply)
         run: |
           set -x
-          ls -la *.patch || echo "Tidak ada file .patch di root repo"
-          if [ -f video.patch ]; then
-            echo "=== File yang disentuh patch ==="
-            grep "^diff --git" video.patch || true
-            git apply --stat video.patch || true
-            echo "=== Cek patch ==="
-            git apply --check -v video.patch || echo "CHECK GAGAL: patch tidak cocok dengan commit ini"
-            echo "=== Apply patch ==="
-            git apply --3way --ignore-whitespace video.patch || git apply --ignore-whitespace video.patch || echo "PATCH GAGAL TOTAL - cek log check di atas"
-          else
-            echo "video.patch TIDAK ADA di root repo, upload dulu ke GitHub"
+          shopt -s nullglob
+          patches=(*.patch)
+          if [ ${#patches[@]} -eq 0 ]; then
+            echo "Tidak ada file .patch di root repo — lanjut langsung ke rebrand"
           fi
-
-      - name: Pasang branding Muiz Music (SETELAH patch)
-        run: |
-          set -x
-          # 1. app_name di SEMUA locale + semua source set (main & debug)
-          for f in $(find app/src -path "*res/values*/strings.xml" -type f); do
-            echo "Fixing $f"
-            sed -i 's/<string name="app_name">[^<]*<\/string>/<string name="app_name">Muiz Music<\/string>/' "$f"
+          for p in "${patches[@]}"; do
+            echo "=== Mencoba apply: $p ==="
+            if git apply --check -v "$p"; then git apply --verbose "$p" && continue; fi
+            if git apply --3way --ignore-whitespace "$p"; then continue; fi
+            if git apply --ignore-whitespace --whitespace=fix "$p"; then continue; fi
+            if patch -p1 --fuzz=3 --forward < "$p"; then continue; fi
+            echo "::warning ::${p} tidak bisa di-apply penuh pada commit ini — rebrand script di step berikutnya tetap menjamin semua label jadi Muiz Music"
           done
-
-          # 2. Judul welcome di semua strings_screens.xml
-          for f in $(find app/src -name "strings_screens.xml" -type f); do
-            echo "Fixing $f"
-            sed -i 's/PixelPlayerOSS\[D\]/Muiz Music/g; s/PixelPlayerOSS/Muiz Music/g; s/PixelPlayer/Muiz Music/g' "$f"
-          done
-
-          # 3. Cek hasil - pakai || true biar grep tidak menggagalkan build
-          grep -rn "app_name" app/src --include="strings.xml" || true
-          grep -rn "PixelPlayerOSS" app/src --include="strings.xml" || echo "Bersih, tidak ada PixelPlayerOSS tersisa di strings.xml"
-          grep -rn "Muiz Music" app/src --include="strings_screens.xml" || echo "Muiz Music tidak ketemu di strings_screens.xml - judul welcome mungkin hardcode di .kt"
-
           git diff --stat || true
 
-      - uses: actions/setup-java@v5
+      # ===== 2. REBRAND SETELAH patch (semua locale, dijamin) =====
+      - name: Rebrand semua label ke Muiz Music
+        run: bash scripts/rebrand-muiz.sh
+
+      # ===== 3. VERIFIKASI — laporan saja, tidak pernah bikin step merah =====
+      # (grep exit code 1 kalau tidak ketemu; di sini sengaja tidak fail)
+      - name: Verifikasi branding (laporan)
+        continue-on-error: true
+        run: |
+          echo "--- Sisa nama lama di res (kalau ada) ---"
+          grep -rniE "pixelplayer|pixel play" app/src/main/res || echo "BERSIH"
+          echo "--- app_name unik setelah rebrand ---"
+          grep -rh 'name="app_name"' app/src/main/res/values*/strings.xml | sort -u || true
+          echo "--- Patch apa saja yang tadi di-apply ---"
+          git diff --stat || true
+
+      # ===== 4. Environment =====
+      - name: Set up JDK 21 (wajib untuk PixelPlayerOSS)
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 21
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Build debug APK
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: gradle
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Terima license Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
+      # ===== 5. BUILD (flag sama dengan upstream/F-Droid) =====
+      - name: Build debug APK universal
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug -Ppixelplayer.enableAbiSplits=false --stacktrace
-      - uses: actions/upload-artifact@v6
+          ./gradlew :app:assembleDebug -Ppixelplayer.enableAbiSplits=false --stacktrace --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v6
         with:
           name: Muiz-Music-APK
           path: app/build/outputs/apk/debug/*.apk
+          retention-days: 30
+          if-no-files-found: error
