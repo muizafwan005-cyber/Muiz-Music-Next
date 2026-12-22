@@ -10,8 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Pasang branding Muiz
-        run: git apply muiz.patch
+      - name: Pasang branding dan video
+        run: |
+          git apply muiz.patch
+          git apply video.patch
         
       - uses: actions/setup-java@v5
         with:
