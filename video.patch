@@ -1,0 +1,319 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 6f11008..3b512c5 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -19,6 +19,7 @@
+     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+         android:maxSdkVersion="32" />
++    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+     <uses-permission android:name="android.permission.WAKE_LOCK" />
+     <!-- Normal permission: sets the preferred (bit-perfect) mixer for USB DACs. -->
+     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+@@ -265,6 +266,11 @@
+             android:exported="false"
+             android:foregroundServiceType="dataSync" />
+ 
++        <activity
++            android:name=".presentation.video.VideoActivity"
++            android:exported="false"
++            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
++            android:theme="@style/Theme.PixelPlayer" />
+     </application>
+ 
+ </manifest>
+diff --git a/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/screens/LibraryScreen.kt b/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/screens/LibraryScreen.kt
+index 432371d..c59c43d 100644
+--- a/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/screens/LibraryScreen.kt
++++ b/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/screens/LibraryScreen.kt
+@@ -876,6 +876,25 @@ fun LibraryScreen(
+                         }
+                     },
+                     actions = {
++                        FilledIconButton(
++                            colors = IconButtonDefaults.filledIconButtonColors(
++                                containerColor = MaterialTheme.colorScheme.primaryContainer,
++                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
++                            ),
++                            onClick = {
++                                context.startActivity(
++                                    android.content.Intent(
++                                        context,
++                                        com.lostf1sh.pixelplayeross.presentation.video.VideoActivity::class.java
++                                    )
++                                )
++                            }
++                        ) {
++                            Icon(
++                                painter = painterResource(R.drawable.ic_video_library),
++                                contentDescription = stringResource(R.string.video_title)
++                            )
++                        }
+                         FilledIconButton(
+                             colors = IconButtonDefaults.filledIconButtonColors(
+                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
+diff --git a/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/video/VideoActivity.kt b/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/video/VideoActivity.kt
+new file mode 100644
+index 0000000..031f046
+--- /dev/null
++++ b/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/video/VideoActivity.kt
+@@ -0,0 +1,224 @@
++package com.lostf1sh.pixelplayeross.presentation.video
++
++import android.Manifest
++import android.content.ContentUris
++import android.content.Context
++import android.content.pm.PackageManager
++import android.net.Uri
++import android.os.Build
++import android.os.Bundle
++import android.provider.MediaStore
++import android.text.format.DateUtils
++import android.util.Size
++import android.widget.Toast
++import androidx.activity.ComponentActivity
++import androidx.activity.compose.BackHandler
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.compose.setContent
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.annotation.OptIn
++import androidx.compose.foundation.Image
++import androidx.compose.foundation.background
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.isSystemInDarkTheme
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.lazy.items
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.asImageBitmap
++import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.viewinterop.AndroidView
++import androidx.core.content.ContextCompat
++import androidx.core.view.WindowCompat
++import androidx.core.view.WindowInsetsCompat
++import androidx.core.view.WindowInsetsControllerCompat
++import androidx.lifecycle.compose.LifecycleEventEffect
++import androidx.lifecycle.Lifecycle
++import androidx.media3.common.AudioAttributes
++import androidx.media3.common.C
++import androidx.media3.common.MediaItem
++import androidx.media3.common.PlaybackException
++import androidx.media3.common.Player
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.exoplayer.DefaultRenderersFactory
++import androidx.media3.exoplayer.ExoPlayer
++import androidx.media3.ui.PlayerView
++import com.lostf1sh.pixelplayeross.R
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++
++private data class Video(val id: Long, val title: String, val duration: Long) {
++    val uri: Uri get() = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
++}
++
++/** Local video list and player. Formats are whatever Media3 and the device decoders handle. */
++class VideoActivity : ComponentActivity() {
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        setContent {
++            val dark = isSystemInDarkTheme()
++            val colors = when {
++                Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(this)
++                Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(this)
++                dark -> darkColorScheme()
++                else -> lightColorScheme()
++            }
++            MaterialTheme(colorScheme = colors) {
++                var playing by rememberSaveable { mutableStateOf<String?>(null) }
++                val uri = playing
++                if (uri == null) VideoList { playing = it.uri.toString() }
++                else VideoPlayer(Uri.parse(uri)) { playing = null }
++            }
++        }
++    }
++}
++
++@kotlin.OptIn(ExperimentalMaterial3Api::class)
++@Composable
++private fun VideoList(onPlay: (Video) -> Unit) {
++    val context = LocalContext.current
++    val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO
++    else Manifest.permission.READ_EXTERNAL_STORAGE
++    fun allowed() = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED ||
++        (Build.VERSION.SDK_INT >= 34 && ContextCompat.checkSelfPermission(
++            context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
++        ) == PackageManager.PERMISSION_GRANTED)
++
++    var granted by remember { mutableStateOf(allowed()) }
++    var refresh by remember { mutableIntStateOf(0) }
++    var videos by remember { mutableStateOf<List<Video>?>(null) }
++    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
++        granted = allowed()
++    }
++    LaunchedEffect(Unit) { if (!granted) launcher.launch(permission) }
++    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { granted = allowed(); refresh++ }
++    LaunchedEffect(granted, refresh) {
++        if (granted) videos = withContext(Dispatchers.IO) { loadVideos(context) }
++    }
++
++    Scaffold(topBar = { TopAppBar(title = { Text(stringResource(R.string.video_title)) }) }) { padding ->
++        val list = videos
++        if (!granted || list.isNullOrEmpty()) {
++            Column(
++                Modifier.fillMaxSize().padding(padding).padding(32.dp),
++                verticalArrangement = Arrangement.Center,
++                horizontalAlignment = Alignment.CenterHorizontally
++            ) {
++                when {
++                    !granted -> {
++                        Text(stringResource(R.string.video_permission))
++                        Spacer(Modifier.height(16.dp))
++                        Button(onClick = { launcher.launch(permission) }) {
++                            Text(stringResource(R.string.video_allow))
++                        }
++                    }
++                    list == null -> CircularProgressIndicator()
++                    else -> Text(stringResource(R.string.video_empty))
++                }
++            }
++        } else {
++            LazyColumn(Modifier.fillMaxSize().padding(padding)) {
++                items(list, key = { it.id }) { video -> VideoRow(video) { onPlay(video) } }
++            }
++        }
++    }
++}
++
++@Composable
++private fun VideoRow(video: Video, onClick: () -> Unit) {
++    val context = LocalContext.current
++    val thumbnail by produceState<android.graphics.Bitmap?>(null, video.id) {
++        value = withContext(Dispatchers.IO) {
++            runCatching { context.contentResolver.loadThumbnail(video.uri, Size(320, 180), null) }.getOrNull()
++        }
++    }
++    Row(
++        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
++        verticalAlignment = Alignment.CenterVertically
++    ) {
++        Box(
++            Modifier.size(120.dp, 68.dp).clip(RoundedCornerShape(12.dp))
++                .background(MaterialTheme.colorScheme.surfaceVariant)
++        ) {
++            thumbnail?.let {
++                Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
++            }
++        }
++        Column(Modifier.padding(start = 12.dp)) {
++            Text(video.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
++            Text(DateUtils.formatElapsedTime(video.duration / 1000), style = MaterialTheme.typography.bodySmall)
++        }
++    }
++}
++
++private fun loadVideos(context: Context): List<Video> = runCatching {
++    val columns = arrayOf(
++        MediaStore.Video.Media._ID,
++        MediaStore.Video.Media.DISPLAY_NAME,
++        MediaStore.Video.Media.DURATION
++    )
++    context.contentResolver.query(
++        MediaStore.Video.Media.EXTERNAL_CONTENT_URI, columns, null, null,
++        "${MediaStore.Video.Media.DATE_ADDED} DESC"
++    )?.use { c ->
++        buildList { while (c.moveToNext()) add(Video(c.getLong(0), c.getString(1).orEmpty(), c.getLong(2))) }
++    }.orEmpty()
++}.getOrDefault(emptyList())
++
++@OptIn(UnstableApi::class)
++@Composable
++private fun VideoPlayer(uri: Uri, onClose: () -> Unit) {
++    val activity = LocalContext.current as ComponentActivity
++    var position by rememberSaveable(uri.toString()) { mutableLongStateOf(0L) }
++    val player = remember(uri) {
++        ExoPlayer.Builder(activity, DefaultRenderersFactory(activity)
++            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON))
++            .build().apply {
++                // Taking audio focus pauses the music player while a video runs.
++                setAudioAttributes(
++                    AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
++                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true
++                )
++                setHandleAudioBecomingNoisy(true)
++                addListener(object : Player.Listener {
++                    override fun onPlayerError(error: PlaybackException) {
++                        Toast.makeText(activity, error.errorCodeName, Toast.LENGTH_LONG).show()
++                    }
++                })
++                setMediaItem(MediaItem.fromUri(uri))
++                seekTo(position)
++                prepare()
++                play()
++            }
++    }
++    DisposableEffect(player) {
++        val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
++        bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
++        bars.hide(WindowInsetsCompat.Type.systemBars())
++        onDispose {
++            bars.show(WindowInsetsCompat.Type.systemBars())
++            player.release()
++        }
++    }
++    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
++        position = player.currentPosition
++        player.pause()
++    }
++    BackHandler(onBack = onClose)
++    AndroidView(
++        factory = { PlayerView(it).apply { keepScreenOn = true; setShowSubtitleButton(true) } },
++        update = { it.player = player },
++        modifier = Modifier.fillMaxSize().background(Color.Black)
++    )
++}
+diff --git a/app/src/main/res/drawable/ic_video_library.xml b/app/src/main/res/drawable/ic_video_library.xml
+new file mode 100644
+index 0000000..909c7ad
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_video_library.xml
+@@ -0,0 +1,3 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++    <path android:fillColor="#FF000000" android:pathData="M4,6H2v14c0,1.1 0.9,2 2,2h14v-2H4zM20,2H8C6.9,2 6,2.9 6,4v12c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.900 2,-2V4C22,2.9 21.1,2 20,2zM12,14.5v-9l6,4.5z"/>
++</vector>
+diff --git a/app/src/main/res/values-in/strings_video.xml b/app/src/main/res/values-in/strings_video.xml
+new file mode 100644
+index 0000000..aea35b5
+--- /dev/null
++++ b/app/src/main/res/values-in/strings_video.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="video_title">Video</string>
++    <string name="video_permission">Izinkan akses video agar bisa ditampilkan di sini.</string>
++    <string name="video_allow">Izinkan</string>
++    <string name="video_empty">Tidak ada video</string>
++</resources>
+diff --git a/app/src/main/res/values/strings_video.xml b/app/src/main/res/values/strings_video.xml
+new file mode 100644
+index 0000000..7364050
+--- /dev/null
++++ b/app/src/main/res/values/strings_video.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="video_title">Video</string>
++    <string name="video_permission">Allow access to videos to show them here.</string>
++    <string name="video_allow">Allow</string>
++    <string name="video_empty">No videos found</string>
++</resources>
