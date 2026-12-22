@@ -1,0 +1,82 @@
+diff --git a/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/video/VideoActivity.kt b/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/video/VideoActivity.kt
+--- a/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/video/VideoActivity.kt
++++ b/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/video/VideoActivity.kt
+@@ -1,6 +1,7 @@
+ package com.lostf1sh.pixelplayeross.presentation.video
+ 
+ import android.Manifest
++import android.content.pm.ActivityInfo
+ import android.content.ContentUris
+ import android.content.Context
+ import android.content.pm.PackageManager
+@@ -64,6 +65,7 @@ private data class Video(val id: Long, val title: String, val duration: Long) {
+ class VideoActivity : ComponentActivity() {
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
++        WindowCompat.setDecorFitsSystemWindows(window, false)
+         setContent {
+             val dark = isSystemInDarkTheme()
+             val colors = when {
+@@ -182,6 +184,27 @@ private fun loadVideos(context: Context): List<Video> = runCatching {
+ @Composable
+ private fun VideoPlayer(uri: Uri, onClose: () -> Unit) {
+     val activity = LocalContext.current as ComponentActivity
++    var isFullscreen by rememberSaveable { mutableStateOf(true) }
++
++    // Paksa landscape saat video diputar, portrait lagi saat keluar
++    DisposableEffect(isFullscreen) {
++        val window = activity.window
++        val controller = WindowCompat.getInsetsController(window, window.decorView)
++        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
++        if (isFullscreen) {
++            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
++            controller.hide(WindowInsetsCompat.Type.systemBars())
++        } else {
++            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
++            controller.show(WindowInsetsCompat.Type.systemBars())
++        }
++        onDispose {
++            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
++            controller.show(WindowInsetsCompat.Type.systemBars())
++        }
++    }
++
+     var position by rememberSaveable(uri.toString()) { mutableLongStateOf(0L) }
+     val player = remember(uri) {
+         ExoPlayer.Builder(activity, DefaultRenderersFactory(activity)
+@@ -203,15 +226,6 @@ private fun VideoPlayer(uri: Uri, onClose: () -> Unit) {
+                 play()
+             }
+     }
+-    DisposableEffect(player) {
+-        val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+-        bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+-        bars.hide(WindowInsetsCompat.Type.systemBars())
+-        onDispose {
+-            bars.show(WindowInsetsCompat.Type.systemBars())
+-            player.release()
+-        }
+-    }
++    DisposableEffect(player) { onDispose { player.release() } }
+     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+         position = player.currentPosition
+         player.pause()
+@@ -245,6 +259,10 @@ private fun VideoPlayer(uri: Uri, onClose: () -> Unit) {
+             }
+         },
+         update = {
++            it.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+             it.player = player
+             it.useController = !locked
+             if (locked) it.hideController()
+@@ -266,6 +284,10 @@ private fun VideoPlayer(uri: Uri, onClose: () -> Unit) {
+                 onClick = { locked = true; showUnlock = true; taps++ },
+                 modifier = Modifier.align(Alignment.TopEnd).padding(24.dp)
+             ) { Text(stringResource(R.string.video_lock)) }
++            FilledTonalButton(
++                onClick = { isFullscreen = !isFullscreen },
++                modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp)
++            ) { Text(if(isFullscreen) "Portrait" else "Fullscreen") }
+         }
+     }
+ }
