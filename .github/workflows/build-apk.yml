@@ -12,7 +12,21 @@ jobs:
       - uses: actions/checkout@v5
       - name: Pasang branding dan video
         run: |
-          git apply muiz.patch
+          # 1. Nama launcher di strings.xml utama
+          sed -i 's/<string name="app_name">[^<]*<\/string>/<string name="app_name">Muiz Music<\/string>/' app/src/main/res/values/strings.xml
+
+          # 2. Nama debug [D] kalau ada
+          if [ -f app/src/debug/res/values/strings.xml ]; then
+            sed -i 's/<string name="app_name">[^<]*<\/string>/<string name="app_name">Muiz Music<\/string>/' app/src/debug/res/values/strings.xml
+          fi
+
+          # 3. Judul welcome di strings_screens.xml (yang gagal di line 25)
+          sed -i 's/PixelPlayerOSS\[D\]/Muiz Music/g; s/PixelPlayerOSS/Muiz Music/g; s/PixelPlayer/Muiz Music/g' app/src/main/res/values/strings_screens.xml
+
+          # 4. Cek hasil
+          grep -n "app_name" app/src/main/res/values/strings.xml
+          grep -n "Muiz Music" app/src/main/res/values/strings_screens.xml
+          grep -rn "PixelPlayerOSS" app/src/main/res/values/ || echo "Bersih, tidak ada PixelPlayerOSS tersisa"
           git apply video.patch
         
       - uses: actions/setup-java@v5
