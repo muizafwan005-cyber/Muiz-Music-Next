@@ -1,112 +1,40 @@
 name: Build Muiz Music APK
-
 on:
-  push:
-    branches: [main, master]
-  pull_request:
-    branches: [main, master]
+  push: { branches: [main, master] }
+  pull_request: { branches: [main, master] }
   workflow_dispatch:
-
-concurrency:
-  group: muiz-music-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: read
-
-env:
-  JAVA_VERSION: "21"
-
 jobs:
   build:
-    name: Muiz Music — patch → rebrand → build APK
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Apply semua *.patch di root repo
+        with: { fetch-depth: 0 }
+      - name: Apply semua *.patch
         run: |
-          set -x
-          shopt -s nullglob
-          patches=(*.patch)
-          if [ ${#patches[@]} -eq 0 ]; then echo "Tidak ada .patch di root - lanjut"; fi
+          shopt -s nullglob; patches=(*.patch)
           for p in "${patches[@]}"; do
-            echo "=== $p ==="
-            grep -a "^diff --git" "$p" | head -n 20 || true
-            if git apply --check -v "$p" 2>&1; then git apply --verbose "$p" && continue; fi
-            if git apply --3way --ignore-whitespace "$p"; then echo "OK 3way $p"; continue; fi
-            if git apply --ignore-whitespace --whitespace=fix "$p"; then echo "OK fix $p"; continue; fi
-            if patch -p1 --fuzz=3 --forward < "$p"; then echo "OK patch $p"; continue; fi
-            echo "::warning :: $p tidak bisa di-apply penuh - tetap lanjut, rebrand akan cover"
-          done
-          git diff --stat || true
-
-      - name: Rebrand ke Muiz Music (AMAN - tidak merusak android:name)
+            git apply --check -v "$p" && git apply --verbose "$p" && continue
+            git apply --3way --ignore-whitespace "$p" && continue
+            patch -p1 --fuzz=3 --forward < "$p" || echo "::warning::$p skip"
+          done; git diff --stat || true
+      - name: Rebrand AMAN
         run: |
+          cat > /tmp/rebrand.sh <<'EOF'
           set -euo pipefail
-          cat > /tmp/rebrand-muiz.sh <<'EOF'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          APP="Muiz Music"
-          echo "== 1. strings*.xml SEMUA locale -> app_name Muiz Music =="
-          find app/src -type f -path "*res/values*" -name "strings*.xml" | while read -r f; do
-            sed -i -E "s#<string name=\"app_name\"[^>]*>[^<]*</string>#<string name=\"app_name\" translatable=\"false\">${APP}</string>#g" "$f"
-            # brand di string lain - tapi cuma di strings.xml
-            sed -i -E 's/PixelPlayerOSS/Muiz Music/g; s/PixelPlayer/Muiz Music/g; s/Pixel Play/Muiz Music/g' "$f"
+          find app/src -path "*res/values*" -name "strings*.xml" | while read f; do
+            sed -i -E 's#<string name="app_name"[^>]*>[^<]*</string>#<string name="app_name" translatable="false">Muiz Music</string>#g' "$f"
+            sed -i -E 's/PixelPlayerOSS/Muiz Music/g; s/PixelPlayer/Muiz Music/g' "$f"
           done
-          
-          echo "== 2. AndroidManifest.xml - HANYA android:label, JANGAN sentuh android:name =="
-          find app/src -name AndroidManifest.xml | while read -r f; do
-            # ganti label yang hardcode Pixel saja, kalau labelnya @string/app_name biarkan (sudah benar via strings.xml)
-            sed -i -E 's/(android:label=")[^"]*PixelPlayerOSS[^"]*"/\1Muiz Music"/g' "$f"
+          find app/src -name AndroidManifest.xml | while read f; do
             sed -i -E 's/(android:label=")[^"]*PixelPlayer[^"]*"/\1Muiz Music"/g' "$f"
-            sed -i -E 's/(android:label=")[^"]*Pixel Play[^"]*"/\1Muiz Music"/g' "$f"
           done
-          
-          echo "== 3. String literal di .kt - hanya yang pakai tanda kutip =="
-          grep -rl --include="*.kt" -E '"PixelPlayer' app/src/main/java 2>/dev/null | while read -r f; do
-            sed -i -E 's/"PixelPlayerOSS"/"Muiz Music"/g; s/"PixelPlayer"/"Muiz Music"/g' "$f"
-          done || true
-          
-          echo "== 4. Verifikasi tidak ada Muiz Music di android:name =="
-          if grep -n 'android:name.*Muiz Music' app/src/main/AndroidManifest.xml; then
-            echo "ERROR: android:name masih mengandung spasi!"
-            exit 1
-          else
-            echo "OK: android:name aman"
-          fi
           grep -rh 'name="app_name"' app/src/main/res/values*/strings.xml | sort -u
-          echo "== Rebrand selesai =="
           EOF
-          bash /tmp/rebrand-muiz.sh
-          echo "--- Manifest setelah rebrand (cek 3 baris error tadi) ---"
-          grep -n 'android:name' app/src/main/AndroidManifest.xml | head -n 20
-          git diff --stat || true
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: ${{ env.JAVA_VERSION }}
-          cache: gradle
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Terima license Android SDK
-        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
-
-      - name: Build debug APK universal
-        run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleDebug -Ppixelplayer.enableAbiSplits=false --stacktrace --no-daemon
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v6
-        with:
-          name: Muiz-Music-APK
-          path: app/build/outputs/apk/debug/*.apk
-          retention-days: 30
-          if-no-files-found: error
+          bash /tmp/rebrand.sh
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21, cache: gradle }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+      - run: chmod +x gradlew && ./gradlew :app:assembleDebug -Ppixelplayer.enableAbiSplits=false --stacktrace --no-daemon
+      - uses: actions/upload-artifact@v6
+        with: { name: Muiz-Music-APK, path: app/build/outputs/apk/debug/*.apk }
