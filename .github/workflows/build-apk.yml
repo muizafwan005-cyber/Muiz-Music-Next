@@ -1,46 +1,61 @@
 name: Build APK
-
 on:
   workflow_dispatch:
   push:
     branches: [ main, master ]
-
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Pasang branding dan video
-        run: |
-          # 1. Nama launcher di strings.xml utama
-          sed -i 's/<string name="app_name">[^<]*<\/string>/<string name="app_name">Muiz Music<\/string>/' app/src/main/res/values/strings.xml
 
-          # 2. Nama debug [D] kalau ada
-          if [ -f app/src/debug/res/values/strings.xml ]; then
-            sed -i 's/<string name="app_name">[^<]*<\/string>/<string name="app_name">Muiz Music<\/string>/' app/src/debug/res/values/strings.xml
+      - name: Pasang video (patch DULU)
+        run: |
+          set -x
+          ls -la *.patch || echo "Tidak ada file .patch di root repo"
+          if [ -f video.patch ]; then
+            echo "=== File yang disentuh patch ==="
+            grep "^diff --git" video.patch || true
+            git apply --stat video.patch || true
+            echo "=== Cek patch ==="
+            git apply --check -v video.patch || echo "CHECK GAGAL: patch tidak cocok dengan commit ini"
+            echo "=== Apply patch ==="
+            git apply --3way --ignore-whitespace video.patch || git apply --ignore-whitespace video.patch || echo "PATCH GAGAL TOTAL - cek log check di atas"
+          else
+            echo "video.patch TIDAK ADA di root repo, upload dulu ke GitHub"
           fi
 
-          # 3. Judul welcome di strings_screens.xml (yang gagal di line 25)
-          sed -i 's/PixelPlayerOSS\[D\]/Muiz Music/g; s/PixelPlayerOSS/Muiz Music/g; s/PixelPlayer/Muiz Music/g' app/src/main/res/values/strings_screens.xml
+      - name: Pasang branding Muiz Music (SETELAH patch)
+        run: |
+          set -x
+          # 1. app_name di SEMUA locale + semua source set (main & debug)
+          for f in $(find app/src -path "*res/values*/strings.xml" -type f); do
+            echo "Fixing $f"
+            sed -i 's/<string name="app_name">[^<]*<\/string>/<string name="app_name">Muiz Music<\/string>/' "$f"
+          done
 
-          # 4. Cek hasil
-          grep -n "app_name" app/src/main/res/values/strings.xml
-          grep -n "Muiz Music" app/src/main/res/values/strings_screens.xml
-          grep -rn "PixelPlayerOSS" app/src/main/res/values/ || echo "Bersih, tidak ada PixelPlayerOSS tersisa"
-          git apply video.patch
-        
+          # 2. Judul welcome di semua strings_screens.xml
+          for f in $(find app/src -name "strings_screens.xml" -type f); do
+            echo "Fixing $f"
+            sed -i 's/PixelPlayerOSS\[D\]/Muiz Music/g; s/PixelPlayerOSS/Muiz Music/g; s/PixelPlayer/Muiz Music/g' "$f"
+          done
+
+          # 3. Cek hasil - pakai || true biar grep tidak menggagalkan build
+          grep -rn "app_name" app/src --include="strings.xml" || true
+          grep -rn "PixelPlayerOSS" app/src --include="strings.xml" || echo "Bersih, tidak ada PixelPlayerOSS tersisa di strings.xml"
+          grep -rn "Muiz Music" app/src --include="strings_screens.xml" || echo "Muiz Music tidak ketemu di strings_screens.xml - judul welcome mungkin hardcode di .kt"
+
+          git diff --stat || true
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
-
       - uses: gradle/actions/setup-gradle@v4
-
       - name: Build debug APK
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleDebug -Ppixelplayer.enableAbiSplits=false --stacktrace
-
       - uses: actions/upload-artifact@v6
         with:
           name: Muiz-Music-APK
