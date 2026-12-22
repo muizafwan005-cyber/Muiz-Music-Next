@@ -54,10 +54,10 @@ index 432371d..c59c43d 100644
                                  containerColor = MaterialTheme.colorScheme.primaryContainer,
 diff --git a/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/video/VideoActivity.kt b/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/video/VideoActivity.kt
 new file mode 100644
-index 0000000..031f046
+index 0000000..88b29da
 --- /dev/null
 +++ b/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/video/VideoActivity.kt
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,280 @@
 +package com.lostf1sh.pixelplayeross.presentation.video
 +
 +import android.Manifest
@@ -70,6 +70,7 @@ index 0000000..031f046
 +import android.provider.MediaStore
 +import android.text.format.DateUtils
 +import android.util.Size
++import android.view.View
 +import android.widget.Toast
 +import androidx.activity.ComponentActivity
 +import androidx.activity.compose.BackHandler
@@ -80,6 +81,7 @@ index 0000000..031f046
 +import androidx.compose.foundation.Image
 +import androidx.compose.foundation.background
 +import androidx.compose.foundation.clickable
++import androidx.compose.foundation.gestures.detectTapGestures
 +import androidx.compose.foundation.isSystemInDarkTheme
 +import androidx.compose.foundation.layout.*
 +import androidx.compose.foundation.lazy.LazyColumn
@@ -93,6 +95,7 @@ index 0000000..031f046
 +import androidx.compose.ui.draw.clip
 +import androidx.compose.ui.graphics.Color
 +import androidx.compose.ui.graphics.asImageBitmap
++import androidx.compose.ui.input.pointer.pointerInput
 +import androidx.compose.ui.layout.ContentScale
 +import androidx.compose.ui.platform.LocalContext
 +import androidx.compose.ui.res.stringResource
@@ -116,6 +119,7 @@ index 0000000..031f046
 +import androidx.media3.ui.PlayerView
 +import com.lostf1sh.pixelplayeross.R
 +import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
 +import kotlinx.coroutines.withContext
 +
 +private data class Video(val id: Long, val title: String, val duration: Long) {
@@ -275,12 +279,64 @@ index 0000000..031f046
 +        position = player.currentPosition
 +        player.pause()
 +    }
-+    BackHandler(onBack = onClose)
++    var locked by rememberSaveable { mutableStateOf(false) }
++    var showUnlock by remember { mutableStateOf(false) }
++    var controlsVisible by remember { mutableStateOf(true) }
++    var taps by remember { mutableIntStateOf(0) }
++    // The unlock button hides itself again 3 s after the last touch.
++    LaunchedEffect(taps, locked) {
++        delay(3000)
++        showUnlock = false
++    }
++    // While locked, Back only reveals the unlock button.
++    BackHandler {
++        if (locked) {
++            showUnlock = true
++            taps++
++        } else onClose()
++    }
++    Box(Modifier.fillMaxSize().background(Color.Black)) {
 +    AndroidView(
-+        factory = { PlayerView(it).apply { keepScreenOn = true; setShowSubtitleButton(true) } },
-+        update = { it.player = player },
-+        modifier = Modifier.fillMaxSize().background(Color.Black)
++        factory = {
++            PlayerView(it).apply {
++                keepScreenOn = true
++                setShowSubtitleButton(true)
++                setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
++                    controlsVisible = visibility == View.VISIBLE
++                })
++            }
++        },
++        update = {
++            it.player = player
++            it.useController = !locked
++            if (locked) it.hideController()
++        },
++        modifier = Modifier.fillMaxSize()
 +    )
++        if (locked) {
++            // Swallows every touch so nothing underneath can seek, pause or close.
++            Box(
++                Modifier.fillMaxSize().pointerInput(Unit) {
++                    detectTapGestures { showUnlock = true; taps++ }
++                }
++            )
++            if (showUnlock) {
++                FilledTonalButton(
++                    onClick = { locked = false; showUnlock = false },
++                    modifier = Modifier.align(Alignment.CenterStart).padding(24.dp)
++                ) { Text(stringResource(R.string.video_unlock)) }
++            }
++        } else if (controlsVisible) {
++            FilledTonalButton(
++                onClick = onClose,
++                modifier = Modifier.align(Alignment.TopStart).padding(24.dp)
++            ) { Text(stringResource(R.string.video_close)) }
++            FilledTonalButton(
++                onClick = { locked = true; showUnlock = true; taps++ },
++                modifier = Modifier.align(Alignment.TopEnd).padding(24.dp)
++            ) { Text(stringResource(R.string.video_lock)) }
++        }
++    }
 +}
 diff --git a/app/src/main/res/drawable/ic_video_library.xml b/app/src/main/res/drawable/ic_video_library.xml
 new file mode 100644
@@ -293,27 +349,33 @@ index 0000000..909c7ad
 +</vector>
 diff --git a/app/src/main/res/values-in/strings_video.xml b/app/src/main/res/values-in/strings_video.xml
 new file mode 100644
-index 0000000..aea35b5
+index 0000000..cfd708f
 --- /dev/null
 +++ b/app/src/main/res/values-in/strings_video.xml
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,10 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="video_title">Video</string>
 +    <string name="video_permission">Izinkan akses video agar bisa ditampilkan di sini.</string>
 +    <string name="video_allow">Izinkan</string>
 +    <string name="video_empty">Tidak ada video</string>
++    <string name="video_lock">Kunci</string>
++    <string name="video_unlock">Buka kunci</string>
++    <string name="video_close">Tutup</string>
 +</resources>
 diff --git a/app/src/main/res/values/strings_video.xml b/app/src/main/res/values/strings_video.xml
 new file mode 100644
-index 0000000..7364050
+index 0000000..988764b
 --- /dev/null
 +++ b/app/src/main/res/values/strings_video.xml
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,10 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="video_title">Video</string>
 +    <string name="video_permission">Allow access to videos to show them here.</string>
 +    <string name="video_allow">Allow</string>
 +    <string name="video_empty">No videos found</string>
++    <string name="video_lock">Lock</string>
++    <string name="video_unlock">Unlock</string>
++    <string name="video_close">Close</string>
 +</resources>
