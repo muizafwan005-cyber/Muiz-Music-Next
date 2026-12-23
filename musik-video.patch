@@ -1,0 +1,116 @@
+diff --git a/app/src/main/java/com/lostf1sh/pixelplayeross/data/worker/SyncWorker.kt b/app/src/main/java/com/lostf1sh/pixelplayeross/data/worker/SyncWorker.kt
+index 9497e34..bcc8216 100644
+--- a/app/src/main/java/com/lostf1sh/pixelplayeross/data/worker/SyncWorker.kt
++++ b/app/src/main/java/com/lostf1sh/pixelplayeross/data/worker/SyncWorker.kt
+@@ -866,6 +866,7 @@ constructor(
+     /** Raw data extracted from cursor - lightweight class for fast iteration */
+     private data class RawSongData(
+             val id: Long,
++            val isVideo: Boolean = false,
+             val albumId: Long,
+             val artistId: Long,
+             val filePath: String,
+@@ -971,6 +972,7 @@ constructor(
+         val selectionArgs = selectionArgsList.toTypedArray()
+ 
+         val rawDataList = mutableListOf<RawSongData>()
++        rawDataList.addAll(queryDownloadedVideos(directoryResolver, sinceTimestamp))
+ 
+         contentResolver.query(
+                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+@@ -1184,8 +1186,11 @@ constructor(
+             forceAlbumArtRefresh: Boolean
+     ): ScannedSong {
+         val parentDir = java.io.File(raw.filePath).parent ?: ""
++        val collection =
++                if (raw.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
++                else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+         val contentUriString =
+-                ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, raw.id)
++                ContentUris.withAppendedId(collection, raw.id)
+                         .toString()
+ 
+         // Scan-time artwork resolution is intentionally lightweight: it never extracts
+@@ -1303,6 +1308,64 @@ constructor(
+         )
+     }
+ 
++    /**
++     * Videos in download and music folders, listed as songs so the music player can play
++     * their audio. Camera and chat videos are left out. Empty without video permission.
++     */
++    private fun queryDownloadedVideos(
++            directoryResolver: DirectoryRuleResolver,
++            sinceTimestamp: Long
++    ): List<RawSongData> = runCatching {
++        val columns = arrayOf(
++                MediaStore.Video.Media._ID,
++                MediaStore.Video.Media.DATA,
++                MediaStore.Video.Media.DISPLAY_NAME,
++                MediaStore.Video.Media.DURATION,
++                MediaStore.Video.Media.MIME_TYPE,
++                MediaStore.Video.Media.DATE_ADDED,
++                MediaStore.Video.Media.DATE_MODIFIED
++        )
++        val folders = Regex("/(download|downloads|music|snaptube|vidmate)/", RegexOption.IGNORE_CASE)
++        val result = mutableListOf<RawSongData>()
++        contentResolver.query(
++                MediaStore.Video.Media.EXTERNAL_CONTENT_URI, columns, null, null, null
++        )?.use { c ->
++            while (c.moveToNext()) {
++                val path = c.getString(1) ?: continue
++                val parent = File(path).parent ?: continue
++                val duration = c.getLong(3)
++                val added = c.getLong(5)
++                val modified = c.getLong(6)
++                if (!folders.containsMatchIn(path) || duration < minSongDurationMs) continue
++                if (directoryResolver.isBlocked(parent)) continue
++                if (sinceTimestamp > 0 && added <= sinceTimestamp && modified <= sinceTimestamp) continue
++                val name = c.getString(2).orEmpty().substringBeforeLast('.')
++                result.add(
++                        RawSongData(
++                                id = c.getLong(0),
++                                isVideo = true,
++                                albumId = VIDEO_ALBUM_ID,
++                                artistId = VIDEO_ARTIST_ID,
++                                filePath = path,
++                                mimeType = c.getString(4),
++                                title = name.ifBlank { "Unknown Title" },
++                                artist = "Unknown Artist",
++                                album = "Video",
++                                albumArtist = null,
++                                duration = duration,
++                                trackNumber = 0,
++                                discNumber = null,
++                                year = 0,
++                                dateAdded = added,
++                                dateModified = modified,
++                                genre = null
++                        )
++                )
++            }
++        }
++        result
++    }.getOrDefault(emptyList())
++
+     /**
+      * Fetches all IDs currently available in MediaStore to identify deleted songs.
+      */
+@@ -1331,6 +1394,8 @@ constructor(
+                 ids.add(cursor.getLong(idCol))
+             }
+         } ?: error("Unable to query MediaStore audio IDs")
++        // Without these the videos would be treated as deleted songs.
++        queryDownloadedVideos(directoryResolver, 0L).forEach { ids.add(it.id) }
+         return ids
+     }
+ 
+@@ -1339,6 +1404,8 @@ constructor(
+         const val PERIODIC_MAINTENANCE_WORK_NAME =
+             "com.lostf1sh.pixelplayeross.data.worker.SyncWorker.PeriodicMaintenance"
+         private const val TAG = "SyncWorker"
++        private const val VIDEO_ALBUM_ID = 9_000_000_001L
++        private const val VIDEO_ARTIST_ID = 9_000_000_002L
+         private val localScanCommitMutex = Mutex()
+         const val INPUT_FORCE_METADATA = "input_force_metadata"
+         const val INPUT_RUN_MAINTENANCE = "input_run_maintenance"
