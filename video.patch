@@ -1,5 +1,5 @@
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 6f11008..3b512c5 100644
+index 6f11008..a0f73dc 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -19,6 +19,7 @@
@@ -10,12 +10,13 @@ index 6f11008..3b512c5 100644
      <uses-permission android:name="android.permission.WAKE_LOCK" />
      <!-- Normal permission: sets the preferred (bit-perfect) mixer for USB DACs. -->
      <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-@@ -265,6 +266,11 @@
+@@ -265,6 +266,12 @@
              android:exported="false"
              android:foregroundServiceType="dataSync" />
  
 +        <activity
 +            android:name=".presentation.video.VideoActivity"
++            android:supportsPictureInPicture="true"
 +            android:exported="false"
 +            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
 +            android:theme="@style/Theme.PixelPlayer" />
@@ -54,13 +55,22 @@ index 432371d..c59c43d 100644
                                  containerColor = MaterialTheme.colorScheme.primaryContainer,
 diff --git a/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/video/VideoActivity.kt b/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/video/VideoActivity.kt
 new file mode 100644
-index 0000000..88b29da
+index 0000000..f77880e
 --- /dev/null
 +++ b/app/src/main/java/com/lostf1sh/pixelplayeross/presentation/video/VideoActivity.kt
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,360 @@
 +package com.lostf1sh.pixelplayeross.presentation.video
 +
 +import android.Manifest
++import androidx.media3.session.MediaSession
++import androidx.media3.common.VideoSize
++import androidx.core.util.Consumer
++import androidx.core.app.PictureInPictureModeChangedInfo
++import android.view.WindowManager
++import android.util.Rational
++import android.content.res.Configuration
++import android.content.pm.ActivityInfo
++import android.app.PictureInPictureParams
 +import android.content.ContentUris
 +import android.content.Context
 +import android.content.pm.PackageManager
@@ -266,6 +276,66 @@ index 0000000..88b29da
 +                play()
 +            }
 +    }
++    var inPip by remember { mutableStateOf(activity.isInPictureInPictureMode) }
++    var rotated by rememberSaveable(uri.toString()) { mutableStateOf(false) }
++    var ratio by remember(uri) { mutableStateOf(Rational(16, 9)) }
++
++    fun pipParams(auto: Boolean) = PictureInPictureParams.Builder()
++        .setAspectRatio(ratio)
++        .apply { if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(auto) }
++        .build()
++    fun enterPip() {
++        runCatching { activity.enterPictureInPictureMode(pipParams(true)) }
++    }
++
++    // Landscape videos open in landscape, portrait videos stay upright.
++    DisposableEffect(player) {
++        fun apply(size: VideoSize) {
++            if (size.width == 0 || size.height == 0) return
++            val width = (size.width * size.pixelWidthHeightRatio).toInt()
++            // Android only accepts PiP ratios between 1:2.39 and 2.39:1.
++            val value = width.toFloat() / size.height
++            ratio = when {
++                value > 2.38f -> Rational(238, 100)
++                value < 0.42f -> Rational(42, 100)
++                else -> Rational(width, size.height)
++            }
++            if (!rotated) {
++                rotated = true
++                activity.requestedOrientation =
++                    if (width > size.height) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
++                    else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
++            }
++        }
++        val listener = object : Player.Listener {
++            override fun onVideoSizeChanged(videoSize: VideoSize) = apply(videoSize)
++        }
++        player.addListener(listener)
++        apply(player.videoSize)
++        // The session gives the PiP window its play and pause controls.
++        val session = MediaSession.Builder(activity, player).setId("video").build()
++        onDispose {
++            session.release()
++            player.removeListener(listener)
++        }
++    }
++    LaunchedEffect(ratio) { runCatching { activity.setPictureInPictureParams(pipParams(true)) } }
++    DisposableEffect(Unit) {
++        val modeListener = Consumer<PictureInPictureModeChangedInfo> { inPip = it.isInPictureInPictureMode }
++        // Android 12+ enters PiP by itself on Home; Android 11 needs this hook.
++        val leaveHint = Runnable { if (Build.VERSION.SDK_INT < 31) enterPip() }
++        activity.addOnPictureInPictureModeChangedListener(modeListener)
++        activity.addOnUserLeaveHintListener(leaveHint)
++        activity.window.attributes = activity.window.attributes.apply {
++            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
++        }
++        onDispose {
++            activity.removeOnPictureInPictureModeChangedListener(modeListener)
++            activity.removeOnUserLeaveHintListener(leaveHint)
++            runCatching { activity.setPictureInPictureParams(pipParams(false)) }
++            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
++        }
++    }
 +    DisposableEffect(player) {
 +        val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
 +        bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -301,6 +371,13 @@ index 0000000..88b29da
 +            PlayerView(it).apply {
 +                keepScreenOn = true
 +                setShowSubtitleButton(true)
++                setFullscreenButtonClickListener {
++                    val landscape = activity.resources.configuration.orientation ==
++                        Configuration.ORIENTATION_LANDSCAPE
++                    activity.requestedOrientation =
++                        if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
++                        else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
++                }
 +                setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
 +                    controlsVisible = visibility == View.VISIBLE
 +                })
@@ -308,12 +385,12 @@ index 0000000..88b29da
 +        },
 +        update = {
 +            it.player = player
-+            it.useController = !locked
-+            if (locked) it.hideController()
++            it.useController = !locked && !inPip
++            if (locked || inPip) it.hideController()
 +        },
 +        modifier = Modifier.fillMaxSize()
 +    )
-+        if (locked) {
++        if (!inPip && locked) {
 +            // Swallows every touch so nothing underneath can seek, pause or close.
 +            Box(
 +                Modifier.fillMaxSize().pointerInput(Unit) {
@@ -326,7 +403,11 @@ index 0000000..88b29da
 +                    modifier = Modifier.align(Alignment.CenterStart).padding(24.dp)
 +                ) { Text(stringResource(R.string.video_unlock)) }
 +            }
-+        } else if (controlsVisible) {
++        } else if (!inPip && controlsVisible) {
++            FilledTonalButton(
++                onClick = { enterPip() },
++                modifier = Modifier.align(Alignment.TopCenter).padding(24.dp)
++            ) { Text("PiP") }
 +            FilledTonalButton(
 +                onClick = onClose,
 +                modifier = Modifier.align(Alignment.TopStart).padding(24.dp)
